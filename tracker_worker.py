@@ -1,4 +1,4 @@
-"""One short-lived tracking worker launched by PHP."""
+"""Run the carrier lookups for one tracking job."""
 import json
 import os
 import sqlite3
@@ -7,6 +7,10 @@ import sys
 import time
 import traceback
 from pathlib import Path
+
+OFFICIAL_TIMEOUT = 45
+FALLBACK_TIMEOUT = 22
+PROCESS_EXIT_GRACE = 3
 
 
 def update(db, job_id, status, payload=None, error=None):
@@ -30,7 +34,7 @@ def log_failure(container, carrier, started, error, stderr):
 
 def run_group(container, carriers, timeout):
     """Run a carrier group concurrently and return its first valid payload."""
-    env = {**os.environ, 'TRACKER_TIMEOUT_SECONDS': '22'}
+    env = {**os.environ, 'TRACKER_TIMEOUT_SECONDS': str(timeout)}
     env.setdefault('TRACKER_HEADLESS', '0' if sys.platform in {'darwin', 'win32'} else '1')
     processes = {
         carrier: subprocess.Popen(
@@ -38,7 +42,7 @@ def run_group(container, carriers, timeout):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', env=env,
         ) for carrier in carriers
     }
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout + PROCESS_EXIT_GRACE
     failures, stderr = [], ''
     try:
         while processes and time.monotonic() < deadline:
@@ -69,7 +73,7 @@ def run_group(container, carriers, timeout):
             process.terminate()
         for process in processes.values():
             try:
-                process.communicate(timeout=3)
+                process.communicate(timeout=PROCESS_EXIT_GRACE)
             except subprocess.TimeoutExpired:
                 process.kill()
 
@@ -86,13 +90,13 @@ def main(db_path, job_id):
         update(db, job_id, 'running')
         candidates = json.loads(row[2]) if row[2] else [row[1]]
         failures = []
-        groups = [[carrier for carrier in candidates if carrier != '17track']]
+        groups = [([carrier for carrier in candidates if carrier != '17track'], OFFICIAL_TIMEOUT)]
         if '17track' in candidates:
-            groups.append(['17track'])
-        for carriers in groups:
-            if not carriers or time.monotonic() - started > 55:
+            groups.append((['17track'], FALLBACK_TIMEOUT))
+        for carriers, timeout in groups:
+            if not carriers:
                 continue
-            payload, failed, output = run_group(row[0], carriers, min(25, 55 - (time.monotonic() - started)))
+            payload, failed, output = run_group(row[0], carriers, timeout)
             stderr += output
             failures.extend(failed)
             if payload:

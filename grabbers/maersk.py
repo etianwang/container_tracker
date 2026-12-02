@@ -132,7 +132,7 @@ class MaerskGrabber(BaseGrabber):
             expected = json.dumps(self.container_no)
             try:
                 data = await self._wait_for(
-                    tab, '[data-test="ocean-design-bl-value"]',
+                    tab, '[data-test="ocean-design-bl-value"]', timeout=40,
                     prepare=_PREPARE_PAGE.replace('EXPECTED_CONTAINER', expected),
                     no_result='No results found',
                     no_result_message='Maersk 官网查无结果。',
