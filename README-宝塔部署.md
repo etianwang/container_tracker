@@ -47,6 +47,28 @@ sudo journalctl -u container-tracker -f
 
 在宝塔将站点根路径反向代理到 `http://127.0.0.1:8080`，保留原始 Host 和转发协议信息。查询历史由该实例共用，团队访问可由 Nginx 或现有访问网关统一控制。
 
+## 服务器显示环境（Xvfb）
+
+Maersk、MSC 等官网会拒绝无头 Chrome，表现为 `HTTP 403`、`Access Denied` 或 `官网拒绝访问`。因此 Linux 服务器上的抓取需要真实显示。
+
+项目会在没有 `DISPLAY` 时自动为每个查询任务启动私有 Xvfb，查询结束随进程回收，不需要手动执行 `xvfb-run`，也不需要维护 `XAUTHORITY`。只需安装 Xvfb：
+
+```bash
+sudo apt-get update && sudo apt-get install -y xvfb
+```
+
+- 如果服务环境里残留 `TRACKER_HEADLESS=1`，请删除；它会强制无头模式，官网仍会拒绝。
+- 未安装 Xvfb 时程序回退无头模式，并在输出中提示 `未找到可用的显示服务`，此时前端大概率只看到 403。
+
+不依赖宝塔环境变量，可直接验证（不再需要 `DISPLAY`、`XAUTHORITY`）：
+
+```bash
+cd /www/wwwroot/tracking
+sudo -u www -H .venv/bin/python tracker_cli.py MIEU3117530 maersk
+```
+
+看到 `TRACKER_JSON={"ok": true, ...}` 后，在宝塔重启 Python 项目（或 `sudo systemctl restart container-tracker`），再从前端重新查询。失败详情见 `data/logs/tracker.log`。
+
 ## 17TRACK
 
 按需在服务环境中设置 `TRACK17_TOKEN`，或者把密钥保存在项目的 `data/17track.key`，仅授权服务用户读取。自动查询在官方实时抓取未返回结果后使用 17TRACK。注册查询可能消耗账户额度。设置服务环境变量 `TRACK17_ENABLED=0` 可临时仅查询官网。
@@ -61,4 +83,12 @@ Maersk、MSC、COSCO 支持站内实时查询。OOCL、Hapag-Lloyd、ONE 和 ZIM
 .venv/bin/python -m pip install playwright
 .venv/bin/python -m playwright install chromium
 .venv/bin/python test_web.py
+```
+
+不依赖浏览器的单元测试：
+
+```bash
+.venv/bin/python test_display.py
+.venv/bin/python test_worker.py
+.venv/bin/python tracker_cli.py --self-test
 ```

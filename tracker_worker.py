@@ -8,6 +8,8 @@ import time
 import traceback
 from pathlib import Path
 
+from core.display import prepare as prepare_display
+
 OFFICIAL_TIMEOUT = 45
 FALLBACK_TIMEOUT = 22
 PROCESS_EXIT_GRACE = 3
@@ -80,6 +82,7 @@ def run_group(container, carriers, timeout):
 
 def main(db_path, job_id):
     db = sqlite3.connect(db_path)
+    display = prepare_display()
     row = None
     started = time.monotonic()
     stderr = ''
@@ -115,6 +118,8 @@ def main(db_path, job_id):
             update(db, job_id, 'error', error=str(exc))
             log_failure(row[0], row[1], started, traceback.format_exc().splitlines()[-1], stderr)
     finally:
+        if display:
+            display.stop()
         db.close()
 
 

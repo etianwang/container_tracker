@@ -8,6 +8,7 @@ import sys
 
 from grabbers import get_grabber
 from grabbers.base import CarrierQueryError
+from core.display import prepare as prepare_display
 
 EVENT_NAMES = {
     'Gate out Empty': '空箱出闸', 'Gate in': '进闸', 'Load on': '装船',
@@ -65,18 +66,18 @@ async def track(container_no: str, carrier: str) -> dict:
         return translate_result(await grabber.fetch())
 
 
-if __name__ == '__main__':
+def run(argv):
     try:
-        if sys.argv[1:] == ['--self-test']:
+        if argv == ['--self-test']:
             assert translate_event('Vessel departure (TEST) Latest event') == '船舶离港 (TEST) 最新动态'
             assert translate_event('Discharged at T/S Port') == '中转港卸船'
             assert translate_result({'updated': 'Last updated: 2 hours ago'})['updated'] == '最后更新：2 小时前'
             assert translate_result({'status': 'Latest move · GIOIA TAURO, IT'})['status'] == '最新动态 · 意大利焦亚陶罗'
             payload = {'ok': True, 'result': {'self_test': True}}
-        elif len(sys.argv) != 3:
+        elif len(argv) != 2:
             raise ValueError('用法：tracker_cli.py 箱号 承运商')
         else:
-            result = asyncio.run(asyncio.wait_for(track(sys.argv[1], sys.argv[2]), timeout=QUERY_TIMEOUT))
+            result = asyncio.run(asyncio.wait_for(track(argv[0], argv[1]), timeout=QUERY_TIMEOUT))
             payload = {'ok': True, 'result': result}
     except CarrierQueryError as exc:
         payload = {'ok': False, 'error': str(exc)}
@@ -86,4 +87,13 @@ if __name__ == '__main__':
     except Exception as exc:
         print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
         payload = {'ok': False, 'error': '实时查询失败，请稍后重试。'}
-    print('TRACKER_JSON=' + json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
+if __name__ == '__main__':
+    display = None if sys.argv[1:] == ['--self-test'] else prepare_display()
+    try:
+        print('TRACKER_JSON=' + json.dumps(run(sys.argv[1:]), ensure_ascii=False))
+    finally:
+        if display:
+            display.stop()
