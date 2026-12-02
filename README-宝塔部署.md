@@ -69,6 +69,12 @@ sudo -u www -H .venv/bin/python tracker_cli.py MIEU3117530 maersk
 
 看到 `TRACKER_JSON={"ok": true, ...}` 后，在宝塔重启 Python 项目（或 `sudo systemctl restart container-tracker`），再从前端重新查询。失败详情见 `data/logs/tracker.log`。
 
+## 并发与重试
+
+服务默认同时运行两个查询任务（`web_app.py` 的 `WORKERS`）。Maersk 会拒绝同一来源的并发会话，因此每个任务在查 Maersk 前会获取跨进程文件锁，保证同一时刻只有一个 Maersk 浏览器；遇到 `HTTP 403`/`429` 时会关闭该浏览器、等待 3 秒后用新浏览器重试一次（与手动重跑 CLI 的效果相同）。
+
+`tracker_worker.py` 和 `grabbers/` 是在每次任务时从磁盘加载的，更新这些文件后不需要重启 uvicorn；只有 `web_app.py` 的改动需要重启。
+
 ## 17TRACK
 
 按需在服务环境中设置 `TRACK17_TOKEN`，或者把密钥保存在项目的 `data/17track.key`，仅授权服务用户读取。自动查询在官方实时抓取未返回结果后使用 17TRACK。注册查询可能消耗账户额度。设置服务环境变量 `TRACK17_ENABLED=0` 可临时仅查询官网。
