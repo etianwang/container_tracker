@@ -3,7 +3,7 @@
 import json
 import os
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .base import BaseGrabber
@@ -34,10 +34,18 @@ def _post(endpoint: str, payload: list) -> dict:
     try:
         with urlopen(request, timeout=30) as response:
             data = json.load(response)
+    except HTTPError as exc:
+        try:
+            data = json.loads(exc.read())
+        except ValueError:
+            raise RuntimeError(f'17TRACK 网络请求失败（HTTP {exc.code}）。') from exc
     except URLError as exc:
         raise RuntimeError('17TRACK 网络请求失败。') from exc
-    if data.get('code') != 0:
-        raise RuntimeError('17TRACK 查询失败。')
+    if not isinstance(data, dict) or data.get('code') != 0:
+        body = data.get('data') if isinstance(data, dict) else None
+        errors = body.get('errors') if isinstance(body, dict) else None
+        detail = errors[0].get('message') if errors else ''
+        raise RuntimeError(f'17TRACK 查询失败：{detail}' if detail else '17TRACK 查询失败。')
     return data['data']
 
 

@@ -79,6 +79,10 @@ sudo -u www -H .venv/bin/python tracker_cli.py MIEU3117530 maersk
 
 按需在服务环境中设置 `TRACK17_TOKEN`，或者把密钥保存在项目的 `data/17track.key`，仅授权服务用户读取。自动查询在官方实时抓取未返回结果后使用 17TRACK。注册查询可能消耗账户额度。设置服务环境变量 `TRACK17_ENABLED=0` 可临时仅查询官网。
 
+17TRACK 后台需要把服务器的出口 IP 加入白名单，否则接口返回 `401 (IP address is not in whitelist)`，自动兜底会一直失败。出口 IP 用 `curl -s https://api.ipify.org` 查看（注意服务器可能走 IPv6）。失败详情会写进 `data/logs/tracker.log` 的 `carrier=17track` 行。
+
+Maersk 的 Akamai 拦截是概率性的，即使有头运行也会偶发 `HTTP 403`；worker 会自动重试一次，仍失败时依赖 17TRACK 兜底，所以白名单务必配好。
+
 Maersk、MSC、COSCO 支持站内实时查询。OOCL、Hapag-Lloyd、ONE 和 ZIM 打开承运商官网。部署后用一个有效箱号验证冷查询和缓存命中，再从历史记录重新查询。
 
 ## 本地测试
