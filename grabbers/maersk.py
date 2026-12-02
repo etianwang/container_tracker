@@ -30,6 +30,40 @@ _PREPARE_PAGE = r'''(() => {
         return true;
     }
 
+    const app = document.querySelector('#maersk-app');
+    const input = app?.querySelector('#mc-input-track-input')
+        || app?.querySelector('#track-input')?.shadowRoot?.querySelector('#mc-input-track-input');
+    const searchPath = '/tracking/';
+    const fallbackKey = 'honsen-maersk-form-' + EXPECTED_CONTAINER;
+    if (input && visible(input) && !document.querySelector('[data-test="ocean-design-bl-value"]')
+        && !document.body.innerText.includes('No results found')) {
+        if (location.pathname.replace(/\/$/, '') !== searchPath.replace(/\/$/, '')) {
+            if (!sessionStorage.getItem(fallbackKey)) {
+                app.dataset.trackerWaitingSince ??= String(performance.now());
+                if (performance.now() - Number(app.dataset.trackerWaitingSince) >= 3000) {
+                    sessionStorage.setItem(fallbackKey, '1');
+                    location.assign(searchPath);
+                    return true;
+                }
+            }
+        } else if (!app.dataset.trackerSubmitted) {
+            if (input.value !== EXPECTED_CONTAINER) {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, EXPECTED_CONTAINER);
+                input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+                input.dispatchEvent(new Event('change', {bubbles: true}));
+                return true;
+            }
+            const control = app.querySelector('[data-test="track-button"]');
+            const submit = control?.shadowRoot?.querySelector('button') || control;
+            if (submit && visible(submit) && !submit.disabled && !submit.hasAttribute('disabled')
+                && submit.getAttribute('aria-disabled') !== 'true') {
+                app.dataset.trackerSubmitted = 'true';
+                submit.click();
+                return true;
+            }
+        }
+    }
+
     const toggle = document.querySelector('[data-test="completed-events-toggle"]');
     if (toggle && visible(toggle) && /^View \d+ events? completed/i.test(toggle.textContent.trim())
         && !toggle.dataset.trackerClicked) {
@@ -85,7 +119,6 @@ class MaerskGrabber(BaseGrabber):
     async def fetch(self) -> dict:
         import nodriver as uc
 
-        url = TRACKING_URL.format(no=self.container_no)
         if self.on_status:
             self.on_status('⟳ 正在启动浏览器...')
         browser = await uc.start(
@@ -95,14 +128,27 @@ class MaerskGrabber(BaseGrabber):
         try:
             if self.on_status:
                 self.on_status('⟳ 正在打开 Maersk 官网并处理弹窗...')
-            tab = await browser.get(url)
-            data = await self._wait_for(
-                tab, '[data-test="ocean-design-bl-value"]',
-                prepare=_PREPARE_PAGE,
-                no_result='No results found',
-                no_result_message='Maersk 官网查无结果。',
-                extract=_JS.replace('EXPECTED_CONTAINER', json.dumps(self.container_no)),
-            )
+            tab = await browser.get(TRACKING_URL.format(no=self.container_no))
+            expected = json.dumps(self.container_no)
+            try:
+                data = await self._wait_for(
+                    tab, '[data-test="ocean-design-bl-value"]',
+                    prepare=_PREPARE_PAGE.replace('EXPECTED_CONTAINER', expected),
+                    no_result='No results found',
+                    no_result_message='Maersk 官网查无结果。',
+                    extract=_JS.replace('EXPECTED_CONTAINER', expected),
+                )
+            except TimeoutError as exc:
+                try:
+                    state = await asyncio.wait_for(tab.evaluate("""JSON.stringify({
+                        path: location.pathname,
+                        form: !!document.querySelector('[data-test="track-input"]'),
+                        submitted: !!document.querySelector('#maersk-app')?.dataset.trackerSubmitted,
+                        result: !!document.querySelector('[data-test="ocean-design-bl-value"]')
+                    })"""), timeout=0.8)
+                except Exception:
+                    raise exc from None
+                raise TimeoutError(f'{exc}；Maersk 页面状态：{state}') from exc
             data['carrier'] = 'Maersk Line'
             return data
         finally:
