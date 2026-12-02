@@ -1,51 +1,64 @@
-# 宝塔部署
+# 集装箱追踪部署
 
-这是 PHP 页面调用短生命周期 Python 查询进程的应用，Python 不需要常驻服务。
+Web 服务使用 FastAPI、SQLite 和独立 Python 抓取进程。生产部署运行一个 Uvicorn 进程，内部同时处理最多两个查询任务，每个任务可并行检查多个承运商。
 
-## 1. 上传
+## 本地启动
 
-将 `container-tracker-baota.zip` 上传到宝塔站点根目录并解压。站点运行目录就是包含 `index.php` 的目录。
-
-## 2. PHP
-
-在宝塔为该站点选择 PHP 8.1 或更高版本，并启用 `pdo_sqlite`、`sqlite3`、`mbstring` 扩展。不要在 PHP 的 `disable_functions` 中禁用 `exec`、`shell_exec` 或 `proc_open`。
-
-将站点目录及其下的 `data/` 目录设置为网站运行用户可写。首次访问会自动创建 SQLite 数据库和日志目录。
-
-## 3. Python 与浏览器
-
-安装 Python 3.12、Google Chrome 或 Chromium。进入站点目录后执行：
+安装 Python 3.12 和 Chrome 或 Chromium，然后在项目目录运行。
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn web_app:app --host 127.0.0.1 --port 8080
 ```
 
-在宝塔的 PHP-FPM 配置中添加环境变量，使 PHP 使用该虚拟环境：
+打开 [本地查询页](http://127.0.0.1:8080)。Windows 可执行 `py -3.12 -m pip install -r requirements.txt` 后运行 `run-web.bat`。
+
+## 从 PHP 迁移
+
+停止旧站点的 PHP 查询入口及后台任务后，备份 `data/`，再将其放到新项目目录下。首次启动会更新 SQLite 表结构，原有查询历史和备注继续可用。查询会逐步生成新格式缓存。可通过 `TRACKER_DB` 指定数据库绝对路径。
+
+## 宝塔与 systemd
+
+1. 将项目放到服务器目录，例如 `/opt/container-tracker`，并按本地启动步骤安装虚拟环境和依赖。
+2. 使用专用普通系统用户运行服务，并授权该用户读取项目以及读写 `data/`。服务启动时会创建数据库，抓取失败日志写入 `data/logs/tracker.log`。
+3. 将以下配置保存到 `/etc/systemd/system/container-tracker.service`，按实际情况替换用户和路径。
 
 ```ini
-env[TRACKER_PYTHON] = /www/wwwroot/你的站点目录/.venv/bin/python
+[Unit]
+Description=Container Tracker
+After=network.target
+
+[Service]
+User=tracker
+WorkingDirectory=/opt/container-tracker
+ExecStart=/opt/container-tracker/.venv/bin/python -m uvicorn web_app:app --host 127.0.0.1 --port 8080
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
 ```
-
-保存后重载 PHP-FPM。若未设置此变量，程序默认执行 `python3.12`。
-
-如需启用 17TRACK 综合查询，在宝塔终端执行以下命令，将自己的密钥保存到站点运行用户可读、其他用户不可读的位置：
 
 ```bash
-mkdir -p data
-printf '%s' '你的17TRACK密钥' > data/17track.key
-chmod 600 data/17track.key
+sudo systemctl daemon-reload
+sudo systemctl enable --now container-tracker
+sudo journalctl -u container-tracker -f
 ```
 
-也可以在 PHP-FPM 与 Python 环境中设置同名环境变量 `TRACK17_TOKEN`。密钥文件已被 Git 忽略，不能提交或打进上传包。
+在宝塔将站点根路径反向代理到 `http://127.0.0.1:8080`，保留原始 Host 和转发协议信息。查询历史由该实例共用，团队访问可由 Nginx 或现有访问网关统一控制。
 
-## 4. 验证
+## 17TRACK
 
-打开站点首页，输入自己的有效箱号。首次查询会启动一次 Python/Chrome 子进程，结束后会自动退出；查询失败详情位于 `data/logs/tracker.log`。
+按需在服务环境中设置 `TRACK17_TOKEN`，或者把密钥保存在项目的 `data/17track.key`，仅授权服务用户读取。自动查询在官方实时抓取未返回结果后使用 17TRACK。注册查询可能消耗账户额度。设置服务环境变量 `TRACK17_ENABLED=0` 可临时仅查询官网。
 
-## 注意
+Maersk、MSC、COSCO 支持站内实时查询。OOCL、Hapag-Lloyd、ONE 和 ZIM 打开承运商官网。部署后用一个有效箱号验证冷查询和缓存命中，再从历史记录重新查询。
 
-- Maersk、MSC、COSCO 为站内自动查询，服务器需要能访问承运商官网。
-- 配置 17TRACK 后，除 Maersk、MSC、COSCO 外的自动识别前缀会优先由它查询；其注册查询按 17TRACK 账户规则消耗额度。
-- OOCL、Hapag-Lloyd、ONE、ZIM 打开官网让用户完成交互或验证码。
-- 不要把 `data/` 目录上传到 Git；其中包含本地历史记录、缓存和日志。
+## 本地测试
+
+浏览器测试使用临时 SQLite 和模拟承运商结果。安装测试依赖后执行以下命令。
+
+```bash
+.venv/bin/python -m pip install playwright
+.venv/bin/python -m playwright install chromium
+.venv/bin/python test_web.py
+```

@@ -7,6 +7,7 @@ import os
 import sys
 
 from grabbers import get_grabber
+from grabbers.base import CarrierQueryError
 
 EVENT_NAMES = {
     'Gate out Empty': '空箱出闸', 'Gate in': '进闸', 'Load on': '装船',
@@ -77,6 +78,12 @@ if __name__ == '__main__':
         else:
             result = asyncio.run(asyncio.wait_for(track(sys.argv[1], sys.argv[2]), timeout=QUERY_TIMEOUT))
             payload = {'ok': True, 'result': result}
-    except Exception:
+    except CarrierQueryError as exc:
+        payload = {'ok': False, 'error': str(exc)}
+    except TimeoutError as exc:
+        print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
+        payload = {'ok': False, 'error': '官网未在时限内返回运踪。'}
+    except Exception as exc:
+        print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
         payload = {'ok': False, 'error': '实时查询失败，请稍后重试。'}
     print('TRACKER_JSON=' + json.dumps(payload, ensure_ascii=False))

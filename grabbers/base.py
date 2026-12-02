@@ -25,6 +25,10 @@ import json
 import time
 
 
+class CarrierQueryError(RuntimeError):
+    """A known upstream failure that can be shown to the user."""
+
+
 class BaseGrabber(ABC):
     """所有抓取器的基类"""
 
@@ -56,12 +60,29 @@ class BaseGrabber(ABC):
         }
 
     @staticmethod
-    async def _wait_for(tab, selector: str, timeout: float = 20) -> None:
+    async def _wait_for(tab, selector: str, timeout: float = 20, *,
+                        no_result: str = '', no_result_message: str = '',
+                        extract: str | None = None, prepare: str = 'false'):
         deadline = time.monotonic() + timeout
-        probe = f'Boolean(document.querySelector({json.dumps(selector)}))'
+        ready = f'({extract}) || ""' if extract else '"ready"'
+        probe = f'''(() => {{
+            const heading = document.querySelector('h1')?.textContent?.trim().toLowerCase();
+            if (document.title.trim().toLowerCase() === 'access denied' || heading === 'access denied') {{
+                return 'blocked';
+            }}
+            if ({prepare}) return '';
+            const noResult = {json.dumps(no_result)};
+            if (noResult && document.body?.innerText.includes(noResult)) return 'empty';
+            return document.querySelector({json.dumps(selector)}) ? {ready} : '';
+        }})()'''
         while time.monotonic() < deadline:
-            if await tab.evaluate(probe):
-                return
+            state = await tab.evaluate(probe)
+            if state == 'blocked':
+                raise CarrierQueryError('官网拒绝访问。')
+            if state == 'empty':
+                raise CarrierQueryError(no_result_message)
+            if state:
+                return json.loads(state) if extract else None
             await tab.sleep(0.5)
         raise TimeoutError(f'等待页面元素超时：{selector}')
 

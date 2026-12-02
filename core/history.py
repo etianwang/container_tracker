@@ -35,13 +35,15 @@ def save(arr: list):
 
 
 def add(container_no: str, carrier: str):
-    arr = [h for h in load() if h['no'] != container_no]
+    existing = load()
+    previous = next((h for h in existing if h['no'] == container_no), {})
+    arr = [h for h in existing if h['no'] != container_no]
     arr.insert(0, {
-        'id':      int(datetime.now().timestamp() * 1000),
+        'id':      previous.get('id', int(datetime.now().timestamp() * 1000)),
         'no':      container_no,
         'carrier': carrier,
         'time':    datetime.now().isoformat(),
-        'note':    ''
+        'note':    previous.get('note', '')
     })
     save(arr)
 

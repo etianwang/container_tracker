@@ -1,5 +1,6 @@
 """One short-lived tracking worker launched by PHP."""
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -29,8 +30,8 @@ def log_failure(container, carrier, started, error, stderr):
 
 def run_group(container, carriers, timeout):
     """Run a carrier group concurrently and return its first valid payload."""
-    env = {**__import__('os').environ, 'TRACKER_TIMEOUT_SECONDS': '22',
-           'TRACKER_HEADLESS': '1' if sys.platform != 'win32' else '0'}
+    env = {**os.environ, 'TRACKER_TIMEOUT_SECONDS': '22'}
+    env.setdefault('TRACKER_HEADLESS', '0' if sys.platform in {'darwin', 'win32'} else '1')
     processes = {
         carrier: subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name('tracker_cli.py')), container, carrier],
@@ -48,14 +49,20 @@ def run_group(container, carriers, timeout):
                 del processes[carrier]
                 stderr += error
                 line = next((line[13:] for line in stdout.splitlines() if line.startswith('TRACKER_JSON=')), '')
-                payload = json.loads(line) if line else {'ok': False}
-                if payload.get('ok'):
-                    result = payload['result']
+                try:
+                    payload = json.loads(line) if line else {}
+                except json.JSONDecodeError:
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                result = payload.get('result')
+                if payload.get('ok') and isinstance(result, dict) and result.get('carrier'):
                     result['_source'] = carrier
                     return result, failures, stderr
-                failures.append(carrier)
+                reason = payload.get('error') or '查询进程未返回有效结果。'
+                failures.append(f'{carrier}（{reason}）')
             time.sleep(.1)
-        failures.extend(processes)
+        failures.extend(f'{carrier}（查询超时。）' for carrier in processes)
         return None, failures, stderr
     finally:
         for process in processes.values():

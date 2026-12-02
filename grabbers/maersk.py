@@ -13,29 +13,69 @@ from .base import BaseGrabber
 
 TRACKING_URL = 'https://www.maersk.com/tracking/{no}'
 
-_JS = '''JSON.stringify((() => {
+_PREPARE_PAGE = r'''(() => {
+    const visible = element => element.getClientRects().length > 0
+        && getComputedStyle(element).visibility === 'visible';
+    const button = Array.from(document.querySelectorAll(
+        '[data-test="coi-allow-all-button"], [data-test="coi-allow-all-button-mobile"]'
+    )).find(visible);
+    if (button) {
+        button.click();
+        return true;
+    }
+
+    const close = document.querySelector('button[data-test="skipButton"]');
+    if (close && visible(close)) {
+        close.click();
+        return true;
+    }
+
+    const toggle = document.querySelector('[data-test="completed-events-toggle"]');
+    if (toggle && visible(toggle) && /^View \d+ events? completed/i.test(toggle.textContent.trim())
+        && !toggle.dataset.trackerClicked) {
+        toggle.dataset.trackerClicked = 'true';
+        const button = toggle.closest('mc-accordion-item')?.shadowRoot?.querySelector('button');
+        (button || toggle).click();
+        return true;
+    }
+    return false;
+})()'''
+
+_JS = r'''(() => {
     const q  = s => document.querySelector(s);
     const qa = s => Array.from(document.querySelectorAll(s));
     const text = (root, selector) => root?.querySelector(selector)?.innerText.trim() || '';
 
-    const events = qa('[data-test="container-event-row"]').map(row => ({
-        loc: '', milestone: text(row, '[data-test="event-name"]') + "\\n" + text(row, '[data-test="event-date"]')
-    }));
+    const actualContainer = text(document, '[data-test="ocean-design-bl-value"]');
+    if (actualContainer.replace(/\s+/g, '').toUpperCase() !== EXPECTED_CONTAINER) return '';
+    const rows = qa('[data-test="container-event-row"]');
     const current = q('[data-test="container-event-current"]');
-    if (current) events.push({
-        loc: text(current, '[data-test="event-location-city"]'),
-        milestone: text(current, '[data-test="event-name"]') + "\\n" + text(current, '[data-test="event-date"]')
-    });
+    const status = text(current, '[data-test="event-name"]');
+    const events = rows.map(row => {
+        const name = text(row, '[data-test="event-name"]');
+        const date = text(row, '[data-test="event-date"]');
+        const loc = text(row, '[data-test="event-location-city"]');
+        return {loc, milestone: name && [name, date].filter(Boolean).join('\n')};
+    }).filter(event => event.milestone);
+    if (status) {
+        const date = text(current, '[data-test="event-date"]');
+        const loc = text(current, '[data-test="event-location-city"]');
+        const milestone = [status, date].filter(Boolean).join('\n');
+        if (!events.some(event => event.milestone === milestone && event.loc === loc)) {
+            events.push({loc, milestone});
+        }
+    }
+    if (!events.length) return '';
 
-    return {
-        container: text(document, '[data-test="ocean-design-bl-value"]'),
+    return JSON.stringify({
+        container: EXPECTED_CONTAINER,
         from_port: text(document, '[data-test="accordion-departure-city"]'),
         to_port:   text(document, '[data-test="accordion-arrival-city"]'),
         updated:   text(document, '[data-test="container-last-updated"]'),
-        status:    text(q('[data-test="container-event-current"]'), '[data-test="event-name"]'),
+        status,
         events
-    };
-})())'''
+    });
+})()'''
 
 
 class MaerskGrabber(BaseGrabber):
@@ -44,32 +84,25 @@ class MaerskGrabber(BaseGrabber):
 
     async def fetch(self) -> dict:
         import nodriver as uc
-            # 本地快捷函数，避免每次都写 if self.on_status
-        def s(msg):
-            if self.on_status:
-                self.on_status(msg)
 
-        url     = TRACKING_URL.format(no=self.container_no)
-        s('⟳ 正在启动浏览器...')
+        url = TRACKING_URL.format(no=self.container_no)
+        if self.on_status:
+            self.on_status('⟳ 正在启动浏览器...')
         browser = await uc.start(
             headless=os.environ.get('TRACKER_HEADLESS') == '1',
-            browser_args=[
-                '--window-size=400,300',
-                '--window-position=99999,99999',  # 移到屏幕外不可见处
-            ]
+            browser_args=['--window-size=1280,900'],
         )
         try:
-            s('⟳ 正在打开 Maersk 追踪页...')
+            if self.on_status:
+                self.on_status('⟳ 正在打开 Maersk 官网并处理弹窗...')
             tab = await browser.get(url)
-            s('⟳ 等待页面渲染...')
-            await self._wait_for(tab, '[data-test="ocean-design-bl-value"]')
-            await tab.evaluate('document.querySelector("[data-test=completed-events-toggle]")?.click()')
-            s('⟳ 正在提取运踪数据...')
-            data = json.loads(await tab.evaluate(_JS))
-
-            if not data.get('container'):
-                raise ValueError('页面未返回有效数据，请检查箱号或稍后重试')
-
+            data = await self._wait_for(
+                tab, '[data-test="ocean-design-bl-value"]',
+                prepare=_PREPARE_PAGE,
+                no_result='No results found',
+                no_result_message='Maersk 官网查无结果。',
+                extract=_JS.replace('EXPECTED_CONTAINER', json.dumps(self.container_no)),
+            )
             data['carrier'] = 'Maersk Line'
             return data
         finally:
