@@ -71,7 +71,7 @@ function renderResult(result) {
 
 async function waitForJob(job) {
     const path = '/jobs/' + encodeURIComponent(job.id);
-    const deadline = Date.now() + 285000;
+    const deadline = Date.now() + 340000;
     while (Date.now() < deadline) {
         if (job.status === 'done') return job.result;
         if (job.status === 'error') throw new Error(job.error || '实时查询失败，请稍后重试。');

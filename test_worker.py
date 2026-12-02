@@ -6,7 +6,7 @@ from pathlib import Path
 import tracker_worker
 
 
-def test_queries_carriers_together_then_falls_back():
+def test_queries_maersk_before_other_carriers():
     with tempfile.TemporaryDirectory() as directory:
         db_path = Path(directory) / 'jobs.sqlite'
         db = sqlite3.connect(db_path)
@@ -14,17 +14,21 @@ def test_queries_carriers_together_then_falls_back():
         db.execute('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ('job', 'TEST1234567', 'maersk', '自动轮询承运商', json.dumps(['maersk', 'msc', '17track']), 'queued', None, None))
         db.commit(); db.close()
         calls = []
+        collected = []
         original = tracker_worker.subprocess.Popen
 
         class FakeProcess:
             def __init__(self, command, **_):
                 calls.append(command[-1])
                 self.carrier = command[-1]
+                if self.carrier == 'msc':
+                    assert collected == ['maersk']
 
             def poll(self):
                 return 0
 
             def communicate(self, **_):
+                collected.append(self.carrier)
                 payload = {'ok': self.carrier == 'msc', 'result': {'carrier': 'MSC', 'events': []}}
                 return 'TRACKER_JSON=' + json.dumps(payload), ''
 
@@ -49,5 +53,5 @@ def test_queries_carriers_together_then_falls_back():
 
 
 if __name__ == '__main__':
-    test_queries_carriers_together_then_falls_back()
+    test_queries_maersk_before_other_carriers()
     print('ok')

@@ -21,6 +21,7 @@
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 import json
 import time
 
@@ -62,7 +63,7 @@ class BaseGrabber(ABC):
     @staticmethod
     async def _wait_for(tab, selector: str, timeout: float = 20, *,
                         no_result: str = '', no_result_message: str = '',
-                        extract: str | None = None, prepare: str = 'false'):
+                        extract: str | None = None, prepare: str | Callable[[], str] = 'false'):
         deadline = time.monotonic() + timeout
         ready = f'({extract}) || ""' if extract else '"ready"'
         probe = f'''(() => {{
@@ -70,13 +71,14 @@ class BaseGrabber(ABC):
             if (document.title.trim().toLowerCase() === 'access denied' || heading === 'access denied') {{
                 return 'blocked';
             }}
-            if ({prepare}) return '';
+            if (__TRACKER_PREPARE__) return '';
             const noResult = {json.dumps(no_result)};
             if (noResult && document.body?.innerText.includes(noResult)) return 'empty';
             return document.querySelector({json.dumps(selector)}) ? {ready} : '';
         }})()'''
         while time.monotonic() < deadline:
-            state = await tab.evaluate(probe)
+            preparation = prepare() if callable(prepare) else prepare
+            state = await tab.evaluate(probe.replace('__TRACKER_PREPARE__', preparation))
             if state == 'blocked':
                 raise CarrierQueryError('官网拒绝访问。')
             if state == 'empty':

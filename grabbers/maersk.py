@@ -9,7 +9,10 @@ Maersk Line 抓取器
 import asyncio
 import json
 import os
-from .base import BaseGrabber
+import time
+from urllib.parse import urlsplit
+
+from .base import BaseGrabber, CarrierQueryError
 
 TRACKING_URL = 'https://www.maersk.com/tracking/{no}'
 
@@ -40,7 +43,7 @@ _PREPARE_PAGE = r'''(() => {
         if (location.pathname.replace(/\/$/, '') !== searchPath.replace(/\/$/, '')) {
             if (!sessionStorage.getItem(fallbackKey)) {
                 app.dataset.trackerWaitingSince ??= String(performance.now());
-                if (performance.now() - Number(app.dataset.trackerWaitingSince) >= 3000) {
+                if (!WAIT_FOR_REQUEST && performance.now() - Number(app.dataset.trackerWaitingSince) >= 3000) {
                     sessionStorage.setItem(fallbackKey, '1');
                     location.assign(searchPath);
                     return true;
@@ -128,12 +131,51 @@ class MaerskGrabber(BaseGrabber):
         try:
             if self.on_status:
                 self.on_status('⟳ 正在打开 Maersk 官网并处理弹窗...')
+            tab = browser.tabs[0]
+            tracking_path = f'/synergy/tracking/{self.container_no}'
+            requests = {}
+            status = None
+            network_error = None
+
+            def on_request(event):
+                nonlocal status, network_error
+                url = urlsplit(event.request.url)
+                if event.request.method == 'GET' and url.hostname == 'api.maersk.com' and url.path == tracking_path:
+                    requests[event.request_id] = time.monotonic()
+                    status = network_error = None
+
+            def on_response(event):
+                nonlocal status
+                if event.request_id in requests:
+                    requests.pop(event.request_id)
+                    status = int(event.response.status)
+
+            def on_failure(event):
+                nonlocal network_error
+                if event.request_id in requests:
+                    requests.pop(event.request_id)
+                    network_error = event.error_text
+
+            tab.add_handler(uc.cdp.network.RequestWillBeSent, on_request)
+            tab.add_handler(uc.cdp.network.ResponseReceived, on_response)
+            tab.add_handler(uc.cdp.network.LoadingFailed, on_failure)
+            await tab.send(uc.cdp.network.enable())
             tab = await browser.get(TRACKING_URL.format(no=self.container_no))
             expected = json.dumps(self.container_no)
+            prepare = _PREPARE_PAGE.replace('EXPECTED_CONTAINER', expected)
+
+            def prepare_page():
+                if status in (401, 403):
+                    raise CarrierQueryError(f'Maersk 官网拒绝了查询请求（HTTP {status}）。')
+                if status == 429:
+                    raise CarrierQueryError('Maersk 官网限制了查询频率（HTTP 429）。')
+                pending = any(time.monotonic() - started < 15 for started in requests.values())
+                return prepare.replace('WAIT_FOR_REQUEST', json.dumps(pending or status == 200))
+
             try:
                 data = await self._wait_for(
                     tab, '[data-test="ocean-design-bl-value"]', timeout=40,
-                    prepare=_PREPARE_PAGE.replace('EXPECTED_CONTAINER', expected),
+                    prepare=prepare_page,
                     no_result='No results found',
                     no_result_message='Maersk 官网查无结果。',
                     extract=_JS.replace('EXPECTED_CONTAINER', expected),
@@ -148,7 +190,10 @@ class MaerskGrabber(BaseGrabber):
                     })"""), timeout=0.8)
                 except Exception:
                     raise exc from None
-                raise TimeoutError(f'{exc}；Maersk 页面状态：{state}') from exc
+                network = json.dumps({
+                    'http_status': status, 'pending': bool(requests), 'error': network_error,
+                })
+                raise TimeoutError(f'{exc}；Maersk 页面状态：{state}；查询请求：{network}') from exc
             data['carrier'] = 'Maersk Line'
             return data
         finally:

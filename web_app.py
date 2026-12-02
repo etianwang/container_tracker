@@ -33,7 +33,7 @@ MANUAL = {
     'zim': 'https://www.zim.com/tools/track-a-shipment?containerNumber=',
 }
 WORKERS = 2
-JOB_TIMEOUT = 90
+JOB_TIMEOUT = 140
 QUEUE_TIMEOUT = 180
 LOGGER = logging.getLogger(__name__)
 

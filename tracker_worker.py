@@ -90,7 +90,12 @@ def main(db_path, job_id):
         update(db, job_id, 'running')
         candidates = json.loads(row[2]) if row[2] else [row[1]]
         failures = []
-        groups = [([carrier for carrier in candidates if carrier != '17track'], OFFICIAL_TIMEOUT)]
+        official = [carrier for carrier in candidates if carrier != '17track']
+        # Let Maersk-priority searches complete without other Chrome instances competing.
+        if official[:1] == ['maersk'] and len(official) > 1:
+            groups = [(['maersk'], OFFICIAL_TIMEOUT), (official[1:], OFFICIAL_TIMEOUT)]
+        else:
+            groups = [(official, OFFICIAL_TIMEOUT)]
         if '17track' in candidates:
             groups.append((['17track'], FALLBACK_TIMEOUT))
         for carriers, timeout in groups:
